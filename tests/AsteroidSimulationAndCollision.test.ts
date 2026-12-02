@@ -35,56 +35,102 @@ function createSolidifiedAsteroid(
   return asteroid;
 }
 
-describe('AsteroidCompressionSystem (Radial Falling Sand)', () => {
-  it('moves pixels inward from all four quadrants and uses inward diagonals when blocked', () => {
-    const asteroid = new Asteroid(1, 30);
-    asteroid.addSettledPixel(0, 0, 0x475569);
+describe('AsteroidCompressionSystem (Natural Harmonic Compaction)', () => {
+  it('produces a globally round silhouette with natural irregularities while preserving all pixels and minerals', () => {
+    const asteroid = new Asteroid(7, 450);
 
-    // Four pixels with empty direct inward cells in all 4 directions
-    asteroid.addSettledPixel(0, -4, 0x475569); // Above center -> moves down (0, -3)
-    asteroid.addSettledPixel(0, 4, 0x475569); // Below center -> moves up (0, 3)
-    asteroid.addSettledPixel(-4, 0, 0x475569); // Left of center -> moves right (-3, 0)
-    asteroid.addSettledPixel(4, 0, 0x475569); // Right of center -> moves left (3, 0)
+    // Scatter 450 pixels into an artificial cross/square arrangement with mineral tags
+    let added = 0;
+    for (let y = -35; y <= 35 && added < 450; y++) {
+      for (let x = -35; x <= 35 && added < 450; x++) {
+        if (Math.abs(x) <= 4 || Math.abs(y) <= 4) {
+          const mineral = added % 10 === 0 ? 'cobalt' : undefined;
+          if (asteroid.addSettledPixel(x, y, 0x475569, mineral)) {
+            added += 1;
+          }
+        }
+      }
+    }
 
-    // Blocked direct inward cell: (2, -3) blocked by (2, -2), so should slide diagonally toward center (1, -2)
-    asteroid.addSettledPixel(2, -2, 0x475569);
-    asteroid.addSettledPixel(1, -1, 0x475569);
-    asteroid.addSettledPixel(2, -1, 0x475569);
-    asteroid.addSettledPixel(0, -1, 0x475569);
-    asteroid.addSettledPixel(2, -3, 0x475569);
+    const initialCount = asteroid.size;
+    const initialMineralCount = asteroid.settledPixels.filter(
+      (p) => p.mineral === 'cobalt',
+    ).length;
 
     asteroid.transitionToCompressing();
-
     const compression = new AsteroidCompressionSystem();
-    const moved = compression.stepOnce(asteroid);
+    compression.compressToCompletion(asteroid);
 
-    expect(moved).toBeGreaterThanOrEqual(5);
-    expect(asteroid.isOccupied(0, -3)).toBe(true);
-    expect(asteroid.isOccupied(0, 3)).toBe(true);
-    expect(asteroid.isOccupied(-3, 0)).toBe(true);
-    expect(asteroid.isOccupied(3, 0)).toBe(true);
-    // (2, -3) moved diagonally toward x = 0 into (1, -2)
-    expect(asteroid.isOccupied(1, -2)).toBe(true);
+    expect(asteroid.state).toBe(AsteroidState.PHYSICS_ACTIVE);
+    // Exact preservation of pixels, distinct grid cells, and mineral tags
+    expect(asteroid.size).toBe(initialCount);
+    const preservedMineralCount = asteroid.settledPixels.filter(
+      (p) => p.mineral === 'cobalt',
+    ).length;
+    expect(preservedMineralCount).toBe(initialMineralCount);
+
+    let occupiedCells = 0;
+    for (const px of asteroid.settledPixels) {
+      if (asteroid.isOccupied(px.x, px.y)) {
+        occupiedCells += 1;
+      }
+    }
+    expect(occupiedCells).toBe(initialCount);
+
+    // Measure outer radius across 8 angular octants to verify roundness (no square/cross corners)
+    const octantMaxRadii = new Array<number>(8).fill(0);
+    for (const px of asteroid.settledPixels) {
+      const r = Math.hypot(px.x, px.y);
+      const angle = Math.atan2(px.y, px.x);
+      const octant = Math.floor(((angle + Math.PI) / (Math.PI * 2)) * 8) % 8;
+      octantMaxRadii[octant] = Math.max(octantMaxRadii[octant]!, r);
+    }
+
+    const minOctantR = Math.min(...octantMaxRadii);
+    const maxOctantR = Math.max(...octantMaxRadii);
+
+    // Globally round (aspect ratio >= 0.78 across all 8 octants), yet naturally irregular (< 1.0)
+    expect(minOctantR / maxOctantR).toBeGreaterThanOrEqual(0.78);
+    expect(minOctantR).toBeLessThan(maxOctantR);
   });
 
-  it('prevents conflicts and preserves exact pixel count when multiple pixels target the same cell', () => {
-    const asteroid = new Asteroid(1, 20);
-    asteroid.addSettledPixel(0, 0, 0x475569);
-    asteroid.addSettledPixel(-1, -2, 0x475569);
-    asteroid.addSettledPixel(1, -2, 0x475569);
-    // Block (-1, -1) and (1, -1) so BOTH (-1, -2) and (1, -2) want diagonal (0, -1)!
-    asteroid.addSettledPixel(-1, -1, 0x475569);
-    asteroid.addSettledPixel(1, -1, 0x475569);
+  it('works cleanly on tiny asteroids as well as multi-asteroid batches', () => {
+    const world = new World(
+      new Camera(480, 270),
+      new Ship(new Vector2(-180, 0)),
+    );
 
-    const initialCount = asteroid.settledPixels.length;
-    asteroid.transitionToCompressing();
+    const tiny = new Asteroid(1, 5, new Vector2(-60, 0));
+    tiny.addSettledPixel(0, 0, 0x334155);
+    tiny.addSettledPixel(0, -10, 0x334155);
+    tiny.addSettledPixel(0, 10, 0x334155);
+    tiny.addSettledPixel(-10, 0, 0x334155);
+    tiny.addSettledPixel(10, 0, 0x334155);
+    tiny.transitionToCompressing();
+
+    const medium = new Asteroid(2, 120, new Vector2(60, 0));
+    for (let i = 0; i < 120; i++) {
+      medium.addSettledPixel((i % 12) * 2 - 12, Math.floor(i / 12) * 2 - 10, 0x475569);
+    }
+    medium.transitionToCompressing();
+
+    world.asteroids.add(tiny);
+    world.asteroids.add(medium);
 
     const compression = new AsteroidCompressionSystem();
-    compression.stepOnce(asteroid);
+    while (
+      tiny.state === AsteroidState.COMPRESSING ||
+      medium.state === AsteroidState.COMPRESSING
+    ) {
+      compression.update(world);
+    }
 
-    // Exactly one of the two claimed (0, -1); no pixel was lost or duplicated
-    expect(asteroid.settledPixels).toHaveLength(initialCount);
-    expect(asteroid.isOccupied(0, -1)).toBe(true);
+    expect(tiny.state).toBe(AsteroidState.PHYSICS_ACTIVE);
+    expect(tiny.size).toBe(5);
+    expect(tiny.maxPixelDistance).toBeLessThanOrEqual(2);
+
+    expect(medium.state).toBe(AsteroidState.PHYSICS_ACTIVE);
+    expect(medium.size).toBe(120);
   });
 
   it('compacts several thousand pixels rapidly, deterministically, and transitions to PHYSICS_ACTIVE', () => {

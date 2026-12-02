@@ -1,7 +1,9 @@
 import { AsteroidValues, type AsteroidConfig } from '../Value/Asteroids';
+import { ExplosionValues, type ExplosionConfig } from '../Value/Explosions';
 import { ShipValues, type ShipConfig } from '../Value/Ship';
+import { UpgradeValues, type UpgradesConfig } from '../Value/Upgrades';
 
-export type { AsteroidConfig, ShipConfig };
+export type { AsteroidConfig, ExplosionConfig, ShipConfig, UpgradesConfig };
 
 /**
  * Centralized configuration for Space Miners Inc.
@@ -60,6 +62,8 @@ export interface GameConfigType {
   readonly physics: PhysicsConfig;
   readonly ship: ShipConfig;
   readonly asteroids: AsteroidConfig;
+  readonly explosions: ExplosionConfig;
+  readonly upgrades: UpgradesConfig;
   readonly starfield: StarfieldConfig;
 }
 
@@ -93,6 +97,8 @@ export const GameConfig: GameConfigType = {
   },
   ship: ShipValues,
   asteroids: AsteroidValues,
+  explosions: ExplosionValues,
+  upgrades: UpgradeValues,
   starfield: {
     densityPer10kPixels: 9,
     seed: 20261202,

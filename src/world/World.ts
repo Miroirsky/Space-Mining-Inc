@@ -1,15 +1,16 @@
 import { Asteroid } from '../entities/Asteroid';
 import { Entity } from '../entities/Entity';
 import { Ship } from '../entities/Ship';
+import { AsteroidManager } from './AsteroidManager';
 import { Camera } from './Camera';
 
 /**
- * Container for all active entities and world-level state (camera, player ship, active asteroid).
+ * Container for all active entities and world-level state (camera, player ship, AsteroidManager).
  */
 export class World {
   public readonly camera: Camera;
   public readonly ship: Ship;
-  public asteroid: Asteroid | null = null;
+  public readonly asteroids = new AsteroidManager();
   private readonly entities = new Map<string, Entity>();
 
   constructor(camera: Camera, ship: Ship) {
@@ -18,8 +19,23 @@ export class World {
     this.addEntity(ship);
   }
 
+  /**
+   * Convenience getter returning the primary active asteroid (or `null` if none exist).
+   * Multi-asteroid systems iterate over `world.asteroids.getAll()`.
+   */
+  public get asteroid(): Asteroid | null {
+    return this.asteroids.getPrimary();
+  }
+
+  /**
+   * Replaces or clears the asteroid list with a single asteroid (or clears when `null`).
+   * For adding multiple concurrent asteroids without replacing existing ones, use `world.asteroids.add(...)`.
+   */
   public setAsteroid(asteroid: Asteroid | null): void {
-    this.asteroid = asteroid;
+    this.asteroids.clear();
+    if (asteroid) {
+      this.asteroids.add(asteroid);
+    }
   }
 
   public addEntity(entity: Entity): void {

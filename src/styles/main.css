@@ -42,22 +42,36 @@ body {
   left: 16px;
   right: 16px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
   z-index: 10;
   pointer-events: none;
+  font-family: 'Courier New', Consolas, monospace;
+}
+
+.hud-left-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  max-height: calc(100vh - 32px);
+}
+
+.hud-top-actions {
+  display: flex;
+  align-items: center;
 }
 
 .hud-resource {
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
-  background-color: rgba(11, 21, 40, 0.9);
+  background-color: rgba(11, 21, 40, 0.92);
   border: 2px solid #486b94;
   box-shadow: 0 0 0 2px #050811;
-  font-family: 'Courier New', Consolas, monospace;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -81,7 +95,7 @@ body {
 }
 
 .hud-resource-value {
-  min-width: 28px;
+  min-width: 32px;
   text-align: right;
   color: #22d3ee;
 }
@@ -89,11 +103,11 @@ body {
 .hud-button {
   pointer-events: auto;
   padding: 8px 16px;
-  background-color: rgba(11, 21, 40, 0.9);
+  background-color: rgba(11, 21, 40, 0.92);
   color: #a5f3fc;
   border: 2px solid #22d3ee;
   box-shadow: 0 0 0 2px #050811;
-  font-family: 'Courier New', Consolas, monospace;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -114,4 +128,130 @@ body {
   background-color: #22d3ee;
   color: #050811;
   transform: translateY(1px);
+}
+
+/* Upgrades Panel */
+.upgrades-panel {
+  pointer-events: auto;
+  width: 268px;
+  padding: 10px;
+  background-color: rgba(8, 15, 30, 0.92);
+  border: 2px solid #243b5a;
+  box-shadow: 0 0 0 2px #050811;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.upgrades-header {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #a5f3fc;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #243b5a;
+}
+
+.upgrades-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upgrade-card {
+  padding: 8px;
+  background-color: rgba(19, 34, 56, 0.72);
+  border: 1px solid #243b5a;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.upgrade-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.upgrade-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.upgrade-level {
+  font-size: 11px;
+  font-weight: 700;
+  color: #22d3ee;
+  background-color: rgba(5, 8, 17, 0.7);
+  padding: 2px 6px;
+  border: 1px solid #155e75;
+}
+
+.upgrade-multipliers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.upgrade-mult-current {
+  color: #cbd5e1;
+}
+
+.upgrade-mult-arrow {
+  color: #486b94;
+}
+
+.upgrade-mult-next {
+  color: #67e8f9;
+  font-weight: 700;
+}
+
+.upgrade-card-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.upgrade-cost {
+  font-size: 11px;
+  font-weight: 700;
+  color: #fbbf24;
+}
+
+.upgrade-buy-btn {
+  padding: 4px 10px;
+  background-color: #0b1528;
+  color: #a5f3fc;
+  border: 1px solid #22d3ee;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.upgrade-buy-btn:hover:not(:disabled) {
+  background-color: #22d3ee;
+  color: #050811;
+}
+
+.upgrade-buy-btn:disabled {
+  background-color: rgba(15, 23, 42, 0.6);
+  color: #475569;
+  border-color: #1e293b;
+  cursor: not-allowed;
 }

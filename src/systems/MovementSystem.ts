@@ -48,6 +48,15 @@ export class MovementSystem {
 
     this.rotateTowardsTarget(ship, toTarget, distance, dt);
 
+    // During post-impact shockwave recovery, let knockback velocity carry the ship away cleanly
+    // instead of letting held thrust or arrival-braking glue the ship to the asteroid surface.
+    if (ship.impactRecoveryTimer > 0) {
+      ship.impactRecoveryTimer = Math.max(0, ship.impactRecoveryTimer - dt);
+      ship.isThrusting = false;
+      ship.thrustLevel = 0;
+      return;
+    }
+
     const wantsBrake = Boolean(control.isBraking);
     const wantsThrust =
       control.isThrusting && !wantsBrake && distance > ship.arrivalStopRadius;

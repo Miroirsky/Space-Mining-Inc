@@ -2,6 +2,7 @@ import { AsteroidValues, type AsteroidConfig } from '../Value/Asteroids';
 import { GameConfig, type PhysicsConfig } from '../core/GameConfig';
 import { Asteroid, AsteroidState } from '../entities/Asteroid';
 import { Entity } from '../entities/Entity';
+import { Ship } from '../entities/Ship';
 import { Vector2 } from '../utils/Vector2';
 import { Camera } from '../world/Camera';
 import { World } from '../world/World';
@@ -10,9 +11,9 @@ import { World } from '../world/World';
  * Integrates forces, accelerations, damping, and velocities for active world bodies.
  *
  * - Damped entities (like the player ship) experience configured exponential drag.
- * - Solidified asteroids (`PHYSICS_ACTIVE`, `linearDamping === 0`) travel through
- *   space with zero friction and zero artificial deceleration, only experiencing
- *   external forces (ship collisions and progressive screen-boundary restoring force).
+ * - Solidified asteroids (`PHYSICS_ACTIVE`, `linearDamping === 0`) travel independently
+ *   through space with zero friction and zero artificial deceleration, only experiencing
+ *   external forces (collisions and progressive screen-boundary restoring force).
  */
 export class PhysicsSystem {
   private readonly config: PhysicsConfig;
@@ -38,19 +39,27 @@ export class PhysicsSystem {
       this.integrateEntity(entity, dt);
     }
 
-    const asteroid = world.asteroid;
-    if (
-      asteroid &&
-      asteroid.active &&
-      asteroid.state === AsteroidState.PHYSICS_ACTIVE
-    ) {
-      this.applyScreenBoundaryForce(asteroid, world.camera);
-      this.integrateEntity(asteroid, dt);
+    const asteroids = world.asteroids.getAll();
+    for (let i = 0; i < asteroids.length; i++) {
+      const asteroid = asteroids[i]!;
+      if (!asteroid.active) {
+        continue;
+      }
+      if (asteroid.mergeImmunityTimer > 0) {
+        asteroid.mergeImmunityTimer = Math.max(
+          0,
+          asteroid.mergeImmunityTimer - dt,
+        );
+      }
+      if (asteroid.state === AsteroidState.PHYSICS_ACTIVE) {
+        this.applyScreenBoundaryForce(asteroid, world.camera);
+        this.integrateEntity(asteroid, dt);
+      }
     }
   }
 
   /**
-   * Applies a smooth, progressive inward restoring force ONLY when the asteroid
+   * Applies a smooth, progressive inward restoring force ONLY when an asteroid
    * approaches the viewport boundaries, keeping interior space completely friction-free.
    */
   public applyScreenBoundaryForce(asteroid: Asteroid, camera: Camera): void {
@@ -124,9 +133,14 @@ export class PhysicsSystem {
       nextVelocity = nextVelocity.scale(dampingFactor);
     }
 
-    // 3. Enforce maximum entity speed.
-    if (Number.isFinite(entity.maxSpeed)) {
-      nextVelocity = nextVelocity.clampLength(entity.maxSpeed);
+    // 3. Enforce maximum entity speed (allowing temporary recoil burst on Ship right after impact).
+    const speedLimit =
+      entity instanceof Ship && entity.impactRecoveryTimer > 0
+        ? Math.max(entity.maxSpeed, entity.recoilMaxSpeed)
+        : entity.maxSpeed;
+
+    if (Number.isFinite(speedLimit)) {
+      nextVelocity = nextVelocity.clampLength(speedLimit);
     }
 
     // 4. Snap negligible residual drift ONLY on damped bodies (never on frictionless asteroids).

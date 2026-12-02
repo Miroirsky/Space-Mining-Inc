@@ -1,5 +1,6 @@
 import './styles/main.css';
 import { Game } from './core/Game';
+import { formatStoneAmount, UpgradePanel } from './ui/UpgradePanel';
 
 const mountElement = document.querySelector<HTMLElement>('#app');
 if (!mountElement) {
@@ -13,6 +14,12 @@ const generateButton = document.querySelector<HTMLButtonElement>(
 );
 const stoneCountElement =
   document.querySelector<HTMLElement>('#stone-count');
+const upgradesContainer =
+  document.querySelector<HTMLElement>('#upgrades-panel');
+
+const upgradePanel = upgradesContainer
+  ? new UpgradePanel(upgradesContainer, game.upgrades)
+  : null;
 
 const stopButtonPointerPropagation = (event: PointerEvent): void => {
   event.stopPropagation();
@@ -25,12 +32,12 @@ const handleGenerateClick = (): void => {
 
 const unsubscribeResources = game.resources.onChange((snapshot) => {
   if (stoneCountElement) {
-    stoneCountElement.textContent = String(snapshot.stone);
+    stoneCountElement.textContent = formatStoneAmount(snapshot.stone);
   }
 });
 
 if (stoneCountElement) {
-  stoneCountElement.textContent = String(game.resources.getStone());
+  stoneCountElement.textContent = formatStoneAmount(game.resources.getStone());
 }
 
 generateButton?.addEventListener('pointerdown', stopButtonPointerPropagation);
@@ -43,6 +50,7 @@ void game.start().catch((error: unknown) => {
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     unsubscribeResources();
+    upgradePanel?.destroy();
     generateButton?.removeEventListener(
       'pointerdown',
       stopButtonPointerPropagation,

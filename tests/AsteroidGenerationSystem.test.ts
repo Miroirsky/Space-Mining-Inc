@@ -135,11 +135,12 @@ describe('AsteroidGenerationSystem (Pixel-count sizing)', () => {
     expect(firstAsteroid.size).toBe(85);
     expect(firstAsteroid.state).toBe(AsteroidState.COMPRESSING);
 
-    // Restarting creates a clean new asteroid
+    // Calling startGeneration again adds a second independent asteroid concurrently
     const secondAsteroid = system.startGeneration(world);
     expect(secondAsteroid.generationId).toBeGreaterThan(
       firstAsteroid.generationId,
     );
+    expect(world.asteroids.count).toBe(2);
     expect(secondAsteroid.size).toBe(1);
     expect(secondAsteroid.state).toBe(AsteroidState.GENERATING);
   });

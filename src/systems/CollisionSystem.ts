@@ -5,8 +5,8 @@ import { Ship } from '../entities/Ship';
 import { Vector2 } from '../utils/Vector2';
 import { World } from '../world/World';
 
-const SEPARATION_SLOP = 0.04;
-const MAX_DEEP_SEPARATION_PER_STEP = 10;
+const SEPARATION_SLOP = 0.25;
+const MAX_DEEP_SEPARATION_PER_STEP = 12;
 
 export interface CollisionImpact {
   readonly asteroid: Asteroid;
@@ -23,12 +23,16 @@ export interface CollisionImpact {
 }
 
 /**
- * Detects and resolves collisions between the player ship and solidified asteroids (`PHYSICS_ACTIVE`),
- * reporting the exact contact point and pre-bounce relative impact velocity for downstream systems.
+ * Detects and resolves collisions between the player ship and all `PHYSICS_ACTIVE` asteroids.
+ *
+ * Delivers a strong, visceral knockback to the ship (proportional to relative speed and mass),
+ * applies an opposite Newtonian reaction impulse to the struck asteroid, prevents sticking or
+ * tunneling, and suppresses duplicate impact events within a single contact window.
  */
 export class CollisionSystem {
   private readonly shipConfig: ShipConfig;
   private readonly asteroidConfig: AsteroidConfig;
+  private readonly recentImpactCooldowns = new Map<Asteroid, number>();
 
   constructor(
     shipConfig: ShipConfig = ShipValues,
@@ -38,18 +42,41 @@ export class CollisionSystem {
     this.asteroidConfig = asteroidConfig;
   }
 
-  public update(world: World): CollisionImpact | null {
-    const asteroid = world.asteroid;
-    if (
-      !asteroid ||
-      !asteroid.active ||
-      asteroid.state !== AsteroidState.PHYSICS_ACTIVE ||
-      !world.ship.active
-    ) {
-      return null;
+  /**
+   * Resolves ship collisions against all active asteroids for the current frame.
+   * Returns all distinct impact events triggered this step.
+   */
+  public updateAll(world: World, dt = 1 / 60): CollisionImpact[] {
+    this.tickCooldowns(dt);
+
+    if (!world.ship.active) {
+      return [];
     }
 
-    return this.resolveShipAsteroidCollision(world.ship, asteroid);
+    const impacts: CollisionImpact[] = [];
+    const asteroids = world.asteroids.getAll();
+
+    for (let i = 0; i < asteroids.length; i++) {
+      const asteroid = asteroids[i]!;
+      if (!asteroid.active || asteroid.state !== AsteroidState.PHYSICS_ACTIVE) {
+        continue;
+      }
+
+      const impact = this.resolveShipAsteroidCollision(world.ship, asteroid);
+      if (impact) {
+        impacts.push(impact);
+      }
+    }
+
+    return impacts;
+  }
+
+  /**
+   * Convenience single-impact wrapper returning the first impact (or `null`).
+   */
+  public update(world: World, dt = 1 / 60): CollisionImpact | null {
+    const impacts = this.updateAll(world, dt);
+    return impacts[0] ?? null;
   }
 
   public resolveShipAsteroidCollision(
@@ -94,7 +121,6 @@ export class CollisionSystem {
           continue;
         }
 
-        // Closest point on the 1x1 pixel box [gx - 0.5, gx + 0.5] x [gy - 0.5, gy + 0.5]
         const closestX = Math.max(gx - 0.5, Math.min(gx + 0.5, rel.x));
         const closestY = Math.max(gy - 0.5, Math.min(gy + 0.5, rel.y));
         const dx = rel.x - closestX;
@@ -142,7 +168,7 @@ export class CollisionSystem {
       return null;
     }
 
-    // 3. Determine stable outward collision normal (pointing from asteroid contact toward ship).
+    // 3. Outward collision normal pointing from asteroid surface toward ship.
     const avgContactX = sumOverlapX / overlapCount;
     const avgContactY = sumOverlapY / overlapCount;
     const centroidVec = new Vector2(rel.x - avgContactX, rel.y - avgContactY);
@@ -158,7 +184,6 @@ export class CollisionSystem {
       normal = Vector2.fromAngle(ship.rotation);
     }
 
-    // Handle rare case where ship was left stationary inside the asteroid while it solidified.
     let separationDepth = maxPenetration + SEPARATION_SLOP;
     if (asteroid.isOccupied(Math.round(rel.x), Math.round(rel.y))) {
       const radialExit = Math.max(
@@ -168,7 +193,7 @@ export class CollisionSystem {
       separationDepth = Math.min(radialExit, MAX_DEEP_SEPARATION_PER_STEP);
     }
 
-    // 4. Inverse-mass positional separation to prevent tunneling through the asteroid.
+    // 4. Inverse-mass positional separation so the ship never tunnels or stays embedded.
     const invMassShip = 1 / ship.mass;
     const invMassAsteroid = 1 / asteroid.mass;
     const invMassSum = invMassShip + invMassAsteroid;
@@ -179,12 +204,11 @@ export class CollisionSystem {
       separationVec.scale(invMassAsteroid),
     );
 
-    // 5. Capture pre-bounce relative velocity and resolve Newtonian impulse when approaching.
+    // 5. Capture pre-bounce relative velocity and apply strong shock impulse when approaching.
     const relativeVelocity = ship.velocity.sub(asteroid.velocity);
     const velocityAlongNormal = relativeVelocity.dot(normal);
 
     if (velocityAlongNormal >= 0) {
-      // Bodies are already separating; positional overlap resolved without new impact event.
       return null;
     }
 
@@ -194,24 +218,45 @@ export class CollisionSystem {
 
     const restitution = Math.max(
       0,
-      Math.min(1, this.asteroidConfig.restitution),
+      Math.min(1.5, this.asteroidConfig.restitution),
     );
-    const rawImpulse =
+    const baseImpulse =
       (-(1 + restitution) * velocityAlongNormal) / invMassSum;
-    const impulseMagnitude = Math.min(
-      rawImpulse,
+
+    // Asteroid receives physically consistent opposite impulse weighted by its mass.
+    const asteroidImpulseMag = Math.min(
+      baseImpulse,
       this.shipConfig.maxCollisionImpulse,
     );
-
-    const impulse = normal.scale(impulseMagnitude);
-    ship.velocity = ship.velocity
-      .add(impulse.scale(invMassShip))
-      .clampLength(ship.maxSpeed);
     asteroid.velocity = asteroid.velocity
-      .sub(impulse.scale(invMassAsteroid))
+      .sub(normal.scale(asteroidImpulseMag * invMassAsteroid))
       .clampLength(asteroid.maxSpeed);
 
-    // Subtle tangential contact friction on glancing blows (strictly at impact, zero space drag).
+    // Ship receives amplified recoil impulse so impacts feel punchy and never stick.
+    const shipImpulseMag = Math.min(
+      baseImpulse * Math.max(1, this.shipConfig.recoilImpulseMultiplier),
+      this.shipConfig.maxCollisionImpulse,
+    );
+    let nextShipVelocity = ship.velocity.add(
+      normal.scale(shipImpulseMag * invMassShip),
+    );
+
+    // Guarantee crisp outward separation speed relative to the asteroid surface.
+    const postRelNormalSpeed = nextShipVelocity
+      .sub(asteroid.velocity)
+      .dot(normal);
+    const minOutwardBounce = Math.max(
+      this.shipConfig.minBounceSpeed *
+        Math.min(1, Math.max(0.35, relativeImpactSpeed / 40)),
+      relativeImpactSpeed * 0.75,
+    );
+    if (postRelNormalSpeed < minOutwardBounce) {
+      nextShipVelocity = nextShipVelocity.add(
+        normal.scale(minOutwardBounce - postRelNormalSpeed),
+      );
+    }
+
+    // Subtle tangential friction at impact instant.
     const tangentVelocity = relativeVelocity.sub(
       normal.scale(velocityAlongNormal),
     );
@@ -225,18 +270,35 @@ export class CollisionSystem {
       const tangentDir = tangentVelocity.scale(1 / tangentSpeed);
       const maxFrictionImpulse = tangentSpeed / invMassSum;
       const frictionMag = Math.min(
-        impulseMagnitude * surfaceFriction,
+        asteroidImpulseMag * surfaceFriction,
         maxFrictionImpulse,
       );
       const frictionImpulse = tangentDir.scale(frictionMag);
 
-      ship.velocity = ship.velocity
-        .sub(frictionImpulse.scale(invMassShip))
-        .clampLength(ship.maxSpeed);
+      nextShipVelocity = nextShipVelocity.sub(
+        frictionImpulse.scale(invMassShip),
+      );
       asteroid.velocity = asteroid.velocity
         .add(frictionImpulse.scale(invMassAsteroid))
         .clampLength(asteroid.maxSpeed);
     }
+
+    ship.impactRecoveryTimer = Math.max(
+      ship.impactRecoveryTimer,
+      this.shipConfig.impactRecoveryDuration,
+    );
+    ship.velocity = nextShipVelocity.clampLength(
+      Math.max(ship.maxSpeed, ship.recoilMaxSpeed),
+    );
+
+    // Suppress artificial repeated impact events within the same brief contact window.
+    if ((this.recentImpactCooldowns.get(asteroid) ?? 0) > 0) {
+      return null;
+    }
+    this.recentImpactCooldowns.set(
+      asteroid,
+      this.shipConfig.sameAsteroidImpactCooldown,
+    );
 
     return {
       asteroid,
@@ -246,5 +308,19 @@ export class CollisionSystem {
       relativeVelocity,
       relativeImpactSpeed,
     };
+  }
+
+  private tickCooldowns(dt: number): void {
+    if (dt <= 0 || this.recentImpactCooldowns.size === 0) {
+      return;
+    }
+    for (const [id, remaining] of this.recentImpactCooldowns) {
+      const next = remaining - dt;
+      if (next <= 0) {
+        this.recentImpactCooldowns.delete(id);
+      } else {
+        this.recentImpactCooldowns.set(id, next);
+      }
+    }
   }
 }

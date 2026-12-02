@@ -13,13 +13,12 @@ export interface DestructionResult {
 
 /**
  * Computes impact crater radii from ship-asteroid relative collision speeds
- * and removes destroyed pixels from `PHYSICS_ACTIVE` asteroids.
- *
- * Kept strictly separated from collision impulse physics and resource inventory.
+ * and active Damage upgrade multiplier, removing destroyed pixels from `PHYSICS_ACTIVE` asteroids.
  */
 export class AsteroidDestructionSystem {
   private readonly asteroidConfig: AsteroidConfig;
   private readonly shipConfig: ShipConfig;
+  private damageMultiplier = 1;
 
   constructor(
     asteroidConfig: AsteroidConfig = AsteroidValues,
@@ -29,10 +28,26 @@ export class AsteroidDestructionSystem {
     this.shipConfig = shipConfig;
   }
 
-  /**
-   * Processes a collision impact on the active world asteroid.
-   * Does nothing unless the asteroid is in `AsteroidState.PHYSICS_ACTIVE`.
-   */
+  public setDamageMultiplier(multiplier: number): void {
+    this.damageMultiplier = Math.max(0, multiplier);
+  }
+
+  public getDamageMultiplier(): number {
+    return this.damageMultiplier;
+  }
+
+  public applyImpacts(
+    world: World,
+    impacts: readonly CollisionImpact[],
+  ): number {
+    let totalDestroyed = 0;
+    for (let i = 0; i < impacts.length; i++) {
+      const res = this.applyImpact(world, impacts[i]!);
+      totalDestroyed += res.destroyedPixels;
+    }
+    return totalDestroyed;
+  }
+
   public applyImpact(
     world: World,
     impact: CollisionImpact | null,
@@ -62,25 +77,26 @@ export class AsteroidDestructionSystem {
       this.asteroidConfig,
     );
 
-    // If the entire asteroid has been mined away, remove it cleanly from the world.
-    if (asteroid.size === 0 && world.asteroid === asteroid) {
-      world.setAsteroid(null);
+    if (asteroid.size === 0) {
+      world.asteroids.remove(asteroid);
     }
 
     return { destroyedPixels, craterRadius };
   }
 
   /**
-   * Computes the circular crater radius (in pixels) from the relative normal approach speed
-   * between ship and asteroid.
+   * Computes circular crater radius from relative normal impact speed and `damageMultiplier`.
+   * Scales radius by `sqrt(damageMultiplier)` so destroyed 2D pixel area (damage!) scales
+   * multiplicatively by `damageMultiplier` (`x1`, `x1.5`, `x2.25`, `x3.375`, ...) at all speeds.
    */
   public computeCraterRadius(relativeImpactSpeed: number): number {
     if (relativeImpactSpeed < this.asteroidConfig.minImpactSpeed) {
       return 0;
     }
 
-    const power = Math.max(0, this.shipConfig.destructionPower);
-    if (power <= 0) {
+    const totalPower =
+      Math.max(0, this.shipConfig.destructionPower) * this.damageMultiplier;
+    if (totalPower <= 0) {
       return 0;
     }
 
@@ -100,7 +116,7 @@ export class AsteroidDestructionSystem {
       this.asteroidConfig.maxDestructionRadius,
     );
 
-    const scaledFactor = Math.min(1, normalizedSpeed * power);
-    return minRadius + (maxRadius - minRadius) * scaledFactor;
+    const baseRadius = minRadius + (maxRadius - minRadius) * normalizedSpeed;
+    return baseRadius * Math.sqrt(totalPower);
   }
 }

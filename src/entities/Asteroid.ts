@@ -6,7 +6,7 @@ import { Entity } from './Entity';
  * Explicit lifecycle phases of an asteroid:
  * 1. GENERATING     — Procedural radial pixel-by-pixel accretion.
  * 2. COMPRESSING    — Radial falling-sand cellular automaton compaction.
- * 3. PHYSICS_ACTIVE — Solidified zero-friction rigid body subject to collisions & destruction.
+ * 3. PHYSICS_ACTIVE — Solidified zero-friction rigid body subject to collisions, splitting & fusion.
  */
 export const AsteroidState = {
   GENERATING: 'GENERATING',
@@ -23,6 +23,8 @@ export interface SettledPixel {
   y: number;
   /** 24-bit RGB color of this permanent pixel. */
   readonly color: number;
+  /** Optional mineral/ore identifier preserved across compression, splitting, and fusion. */
+  readonly mineral?: string;
 }
 
 export interface MovingPixel {
@@ -50,8 +52,8 @@ const MIN_INITIAL_HALF_EXTENT = 24;
  * Asteroid entity whose size is dynamically defined by its current number of pixels
  * (`size === pixelCount === settledPixels.length`).
  *
- * Uses a dynamically expandable spatial occupancy grid so no fixed pixel dimension
- * constrains growth, while keeping contact, compression, and destruction checks O(1).
+ * Each instance maintains its own independent lifecycle state, generation counters,
+ * spatial occupancy grid, mass, position, and frictionless velocity.
  */
 export class Asteroid extends Entity {
   public readonly generationId: number;
@@ -64,6 +66,20 @@ export class Asteroid extends Entity {
 
   public readonly settledPixels: SettledPixel[] = [];
   public readonly movingPixels: MovingPixel[] = [];
+
+  /** Per-asteroid generation progress so multiple asteroids can generate concurrently. */
+  public spawnAccumulator = 0;
+  public emittedPixelCount = 0;
+  public compressionPrepared = false;
+
+  /** Pixel count recorded when the asteroid first solidified (used for damage-split ratio). */
+  public initialSolidifiedSize = 0;
+
+  /** Prevents repeated cleavage loops immediately after splitting. */
+  public canAutoFragment = true;
+
+  /** Short immunity timer (seconds) preventing newly split halves from instantly re-merging. */
+  public mergeImmunityTimer = 0;
 
   /** Distance from center (0, 0) to the farthest settled pixel. */
   public maxPixelDistance = 0;
@@ -99,7 +115,6 @@ export class Asteroid extends Entity {
     this.generationId = generationId;
     this.targetPixelCount = Math.max(1, Math.round(targetPixelCount));
 
-    // Estimate initial grid capacity from pixel count; expands automatically if branches grow wider.
     const estimatedRadius = Math.ceil(Math.sqrt(this.targetPixelCount) * 1.4);
     this.gridHalfExtent = Math.max(MIN_INITIAL_HALF_EXTENT, estimatedRadius + 8);
     this.gridSide = this.gridHalfExtent * 2 + 1;
@@ -121,25 +136,29 @@ export class Asteroid extends Entity {
   }
 
   /**
-   * Transitions the asteroid from `GENERATING` into `COMPRESSING`.
+   * Transitions the asteroid from `GENERATING` (or merged state) into `COMPRESSING`.
    */
   public transitionToCompressing(): void {
-    if (this.state !== AsteroidState.GENERATING) {
-      return;
-    }
     this.isSpawning = false;
     this.isGenerating = false;
     this.movingPixels.length = 0;
+    this.compressionPrepared = false;
     this.state = AsteroidState.COMPRESSING;
   }
 
   /**
-   * Finalizes compression, computes physical mass & bounding radius from settled pixels,
-   * and transitions into `PHYSICS_ACTIVE`.
+   * Finalizes compression (or direct fragment creation), computes physical mass & bounding
+   * radius from settled pixels, and transitions into `PHYSICS_ACTIVE`.
    */
   public activatePhysics(config: AsteroidConfig = AsteroidValues): void {
+    this.isSpawning = false;
+    this.isGenerating = false;
+    this.movingPixels.length = 0;
     this.recomputeMaxPixelDistance();
     this.syncPhysicalProperties(config);
+    if (this.initialSolidifiedSize === 0) {
+      this.initialSolidifiedSize = this.settledPixels.length;
+    }
     this.linearDamping = 0;
     this.clearForces();
     this.state = AsteroidState.PHYSICS_ACTIVE;
@@ -165,17 +184,10 @@ export class Asteroid extends Entity {
     this.maxSpeed = config.maxSpeed;
   }
 
-  /**
-   * Effective outer radius of the asteroid (minimum 1px when only the central seed pixel exists)
-   * so new pixels spawn at `2 * effectiveMaxRadius`.
-   */
   public getEffectiveMaxRadius(): number {
     return Math.max(1, this.maxPixelDistance);
   }
 
-  /**
-   * Spawn distance for newly generated pixels: exact 2x of the current maximum radius.
-   */
   public getSpawnDistance(): number {
     return this.getEffectiveMaxRadius() * 2;
   }
@@ -206,10 +218,6 @@ export class Asteroid extends Entity {
     return this.occupancyGrid;
   }
 
-  /**
-   * O(1) contact check inspecting the 3x3 neighborhood around (fx, fy) to detect
-   * when an incoming pixel touches any already-settled permanent pixel.
-   */
   public hasContactNear(
     fx: number,
     fy: number,
@@ -244,7 +252,12 @@ export class Asteroid extends Entity {
    * Permanently attaches a pixel at integer offset (gx, gy), dynamically expanding
    * the spatial occupancy grid whenever the asteroid grows beyond current bounds.
    */
-  public addSettledPixel(gx: number, gy: number, color: number): boolean {
+  public addSettledPixel(
+    gx: number,
+    gy: number,
+    color: number,
+    mineral?: string,
+  ): boolean {
     const requiredExtent = Math.max(Math.abs(gx), Math.abs(gy));
     if (requiredExtent >= this.gridHalfExtent - 2) {
       this.expandGrid(Math.max(this.gridHalfExtent * 2, requiredExtent + 16));
@@ -255,7 +268,9 @@ export class Asteroid extends Entity {
     }
 
     this.occupancyGrid[this.toGridIndex(gx, gy)] = 1;
-    this.settledPixels.push({ x: gx, y: gy, color });
+    const pixel: SettledPixel =
+      mineral !== undefined ? { x: gx, y: gy, color, mineral } : { x: gx, y: gy, color };
+    this.settledPixels.push(pixel);
 
     const dist = Math.hypot(gx, gy);
     if (dist > this.maxPixelDistance) {
@@ -266,10 +281,45 @@ export class Asteroid extends Entity {
   }
 
   /**
+   * Inserts a pixel at `(gx, gy)` or into the nearest unoccupied cell around `(gx, gy)`
+   * so fusion operations never lose or duplicate pixels on integer rounding seams.
+   */
+  public addSettledPixelNearestFree(
+    gx: number,
+    gy: number,
+    color: number,
+    mineral?: string,
+  ): void {
+    if (this.addSettledPixel(gx, gy, color, mineral)) {
+      return;
+    }
+
+    for (let ring = 1; ring <= this.gridHalfExtent + 32; ring++) {
+      for (let dy = -ring; dy <= ring; dy++) {
+        for (let dx = -ring; dx <= ring; dx++) {
+          if (Math.abs(dx) !== ring && Math.abs(dy) !== ring) {
+            continue;
+          }
+          if (this.addSettledPixel(gx + dx, gy + dy, color, mineral)) {
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Ensures the spatial occupancy grid can hold coordinates within `[-minHalfExtent, +minHalfExtent]`.
+   */
+  public ensureGridExtent(minHalfExtent: number): void {
+    if (minHalfExtent > this.gridHalfExtent - 2) {
+      this.expandGrid(Math.max(this.gridHalfExtent * 2, minHalfExtent + 8));
+    }
+  }
+
+  /**
    * Destroys and removes all permanent pixels inside the circular impact zone centered at
    * `(localX, localY)` in asteroid-local coordinates. Only active in `PHYSICS_ACTIVE`.
-   *
-   * @returns Exact number of unique pixels removed during this call.
    */
   public removePixelsInRadius(
     localX: number,
@@ -318,9 +368,6 @@ export class Asteroid extends Entity {
     return removedCount;
   }
 
-  /**
-   * Recomputes exact outer pixel distance from all remaining pixels.
-   */
   public recomputeMaxPixelDistance(): void {
     let maxDistSq = 0;
     for (let i = 0; i < this.settledPixels.length; i++) {

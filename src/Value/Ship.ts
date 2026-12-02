@@ -1,6 +1,6 @@
 /**
- * Centralized physical, steering, and ramming parameters for the player ship.
- * Modify these values to tune spacecraft feel and impact destruction power without altering system code.
+ * Centralized physical, steering, recoil, and ramming parameters for the player ship.
+ * Modify these values to tune spacecraft feel and impact shock response without altering system code.
  */
 export interface ShipConfig {
   /** Mass of the ship (used when applying forces, collisions, and future gravity). */
@@ -9,8 +9,10 @@ export interface ShipConfig {
   readonly radius: number;
   /** Forward thrust acceleration in world pixels/s^2. */
   readonly acceleration: number;
-  /** Maximum cruise speed in world pixels/s. */
+  /** Maximum normal cruise speed in world pixels/s. */
   readonly maxSpeed: number;
+  /** Maximum instantaneous knockback speed (px/s) allowed right after a heavy collision. */
+  readonly recoilMaxSpeed: number;
   /** Progressive braking deceleration (world pixels/s^2) when thrust is released. */
   readonly brakingDeceleration: number;
   /** Stronger deceleration (world pixels/s^2) when active brake is held. */
@@ -29,6 +31,14 @@ export interface ShipConfig {
   readonly collisionSurfaceFriction: number;
   /** Maximum impulse magnitude per collision step to prevent excessive velocity spikes. */
   readonly maxCollisionImpulse: number;
+  /** Multiplier amplifying the rebound impulse applied to the ship on impact for punchy knockback. */
+  readonly recoilImpulseMultiplier: number;
+  /** Minimum outward bounce speed (px/s) imparted to the ship so it never sticks to an asteroid. */
+  readonly minBounceSpeed: number;
+  /** Brief recovery duration (seconds) after an impact during which thrust is suppressed so knockback is felt. */
+  readonly impactRecoveryDuration: number;
+  /** Minimum cooldown (seconds) before re-triggering impact effects against the same asteroid. */
+  readonly sameAsteroidImpactCooldown: number;
   /** Multiplier scaling the ship's impact destruction radius when ramming asteroids. */
   readonly destructionPower: number;
 }
@@ -38,6 +48,7 @@ export const ShipValues: ShipConfig = {
   radius: 8,
   acceleration: 240,
   maxSpeed: 150,
+  recoilMaxSpeed: 240,
   brakingDeceleration: 110,
   activeBrakingDeceleration: 280,
   linearDamping: 0.65,
@@ -46,6 +57,10 @@ export const ShipValues: ShipConfig = {
   arrivalSlowingRadius: 42,
   arrivalStopRadius: 4,
   collisionSurfaceFriction: 0.12,
-  maxCollisionImpulse: 2200,
+  maxCollisionImpulse: 3200,
+  recoilImpulseMultiplier: 1.55,
+  minBounceSpeed: 52,
+  impactRecoveryDuration: 0.16,
+  sameAsteroidImpactCooldown: 0.08,
   destructionPower: 1.0,
 };
