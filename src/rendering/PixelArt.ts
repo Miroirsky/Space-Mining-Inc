@@ -5,14 +5,22 @@ export interface PixelSpriteAssets {
   readonly shipTexture: Texture;
   readonly thrusterFrames: readonly [Texture, Texture];
   readonly reticleTexture: Texture;
+  readonly unitPixelTexture: Texture;
+}
+
+export interface DynamicPixelBuffer {
+  readonly width: number;
+  readonly height: number;
+  readonly rgba: Uint8Array;
+  readonly source: BufferImageSource;
+  readonly texture: Texture;
 }
 
 type PaletteLegend = Readonly<Record<string, number | null>>;
 
 /**
  * Generates crisp nearest-neighbor pixel-art textures directly from RGBA byte buffers.
- * This guarantees zero texture-filtering blur and establishes the exact buffer pipeline
- * needed later for pixel-by-pixel procedural asteroids.
+ * Guarantees zero texture-filtering blur for both static sprites and dynamic pixel-by-pixel asteroids.
  */
 export class PixelArt {
   public static createCoreAssets(
@@ -87,6 +95,8 @@ export class PixelArt {
       'ccc.....ccc',
     ];
 
+    const whitePixel = new Uint8Array([255, 255, 255, 255]);
+
     return {
       shipTexture: PixelArt.textureFromGrid(shipRows, legend),
       thrusterFrames: [
@@ -94,7 +104,28 @@ export class PixelArt {
         PixelArt.textureFromGrid(thrusterFrameB, legend),
       ],
       reticleTexture: PixelArt.textureFromGrid(reticleRows, legend, 190),
+      unitPixelTexture: PixelArt.textureFromRgbaBuffer(whitePixel, 1, 1),
     };
+  }
+
+  /**
+   * Allocates an updatable nearest-neighbor RGBA pixel buffer for procedural surfaces.
+   */
+  public static createDynamicBuffer(
+    width: number,
+    height: number,
+  ): DynamicPixelBuffer {
+    const rgba = new Uint8Array(width * height * 4);
+    const source = new BufferImageSource({
+      resource: rgba,
+      width,
+      height,
+      format: 'rgba8unorm',
+      scaleMode: 'nearest',
+    });
+    const texture = new Texture({ source });
+
+    return { width, height, rgba, source, texture };
   }
 
   /**

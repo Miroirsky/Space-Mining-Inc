@@ -17,6 +17,7 @@ body {
 }
 
 #app {
+  position: relative;
   width: 100vw;
   height: 100vh;
   overflow: hidden;
@@ -33,4 +34,43 @@ body {
   image-rendering: pixelated;
   cursor: crosshair;
   touch-action: none;
+}
+
+.hud-overlay {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  pointer-events: none;
+}
+
+.hud-button {
+  pointer-events: auto;
+  padding: 8px 16px;
+  background-color: rgba(11, 21, 40, 0.9);
+  color: #a5f3fc;
+  border: 2px solid #22d3ee;
+  box-shadow: 0 0 0 2px #050811;
+  font-family: 'Courier New', Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 80ms ease;
+}
+
+.hud-button:hover {
+  background-color: #132238;
+  color: #ffffff;
+}
+
+.hud-button:active {
+  background-color: #22d3ee;
+  color: #050811;
+  transform: translateY(1px);
 }

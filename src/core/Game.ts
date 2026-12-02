@@ -1,5 +1,6 @@
 import { Ship } from '../entities/Ship';
 import { Renderer } from '../rendering/Renderer';
+import { AsteroidGenerationSystem } from '../systems/AsteroidGenerationSystem';
 import { InputSystem } from '../systems/InputSystem';
 import { MovementSystem } from '../systems/MovementSystem';
 import { PhysicsSystem } from '../systems/PhysicsSystem';
@@ -16,6 +17,7 @@ export class Game {
   private readonly renderer: Renderer;
   private readonly movementSystem: MovementSystem;
   private readonly physicsSystem: PhysicsSystem;
+  private readonly asteroidGenerationSystem: AsteroidGenerationSystem;
   private readonly loop: GameLoop;
 
   private world: World | null = null;
@@ -27,6 +29,7 @@ export class Game {
     this.renderer = new Renderer(containerElement);
     this.movementSystem = new MovementSystem();
     this.physicsSystem = new PhysicsSystem();
+    this.asteroidGenerationSystem = new AsteroidGenerationSystem();
     this.loop = new GameLoop(this.tick);
   }
 
@@ -77,6 +80,16 @@ export class Game {
     this.loop.start();
   }
 
+  /**
+   * Starts or restarts procedural asteroid generation at the center of the world (0, 0).
+   */
+  public generateAsteroid(): void {
+    if (!this.world) {
+      return;
+    }
+    this.asteroidGenerationSystem.startGeneration(this.world, Vector2.zero());
+  }
+
   public destroy(): void {
     this.loop.stop();
 
@@ -104,6 +117,7 @@ export class Game {
 
     this.movementSystem.update(this.world, inputState, dt);
     this.physicsSystem.update(this.world, dt);
+    this.asteroidGenerationSystem.update(this.world, dt);
     this.renderSystem.update(this.world, inputState, dt);
   };
 }

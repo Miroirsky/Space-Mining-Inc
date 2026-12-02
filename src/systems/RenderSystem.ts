@@ -1,17 +1,31 @@
 import { Container, Sprite, Texture } from 'pixi.js';
 import { GameConfig } from '../core/GameConfig';
-import { PixelArt, type PixelSpriteAssets } from '../rendering/PixelArt';
+import { Asteroid } from '../entities/Asteroid';
+import {
+  PixelArt,
+  type DynamicPixelBuffer,
+  type PixelSpriteAssets,
+} from '../rendering/PixelArt';
 import { Renderer, type ViewportMetrics } from '../rendering/Renderer';
 import type { InputState } from './InputSystem';
 import { World } from '../world/World';
 
 /**
- * Synchronizes world state to PixiJS sprites (starfield, ship, thruster plume, cursor reticle).
- * Strictly read-only with respect to gameplay entities.
+ * Synchronizes world state to PixiJS sprites (starfield, procedural asteroid, ship, cursor reticle).
+ * Strictly read-only with respect to gameplay entities and generation algorithms.
  */
 export class RenderSystem {
   private readonly renderer: Renderer;
   private readonly assets: PixelSpriteAssets;
+
+  private readonly asteroidContainer = new Container();
+  private readonly movingPixelsContainer = new Container();
+  private asteroidSettledSprite: Sprite | null = null;
+  private asteroidBuffer: DynamicPixelBuffer | null = null;
+  private readonly movingPixelSprites: Sprite[] = [];
+  private activeMovingSpriteCount = 0;
+  private renderedGenerationId: number | null = null;
+  private syncedSettledCount = 0;
 
   private readonly shipContainer = new Container();
   private readonly shipSprite: Sprite;
@@ -27,6 +41,9 @@ export class RenderSystem {
     this.renderer = renderer;
     this.assets = PixelArt.createCoreAssets(GameConfig.palette);
 
+    this.asteroidContainer.visible = false;
+    this.asteroidContainer.addChild(this.movingPixelsContainer);
+
     // Thruster sits right behind the rear engine nozzle of the 19x19 ship sprite.
     this.thrusterSprite = new Sprite(this.assets.thrusterFrames[0]);
     this.thrusterSprite.anchor.set(1, 0.5);
@@ -37,7 +54,12 @@ export class RenderSystem {
     this.shipSprite.anchor.set(0.5, 0.5);
 
     this.shipContainer.addChild(this.thrusterSprite, this.shipSprite);
-    this.renderer.worldLayer.addChild(this.shipContainer);
+
+    // Asteroid sits behind the player ship in world space.
+    this.renderer.worldLayer.addChild(
+      this.asteroidContainer,
+      this.shipContainer,
+    );
 
     this.reticleSprite = new Sprite(this.assets.reticleTexture);
     this.reticleSprite.anchor.set(0.5, 0.5);
@@ -52,6 +74,8 @@ export class RenderSystem {
 
   public update(world: World, input: InputState, dt: number): void {
     this.elapsedSeconds += dt;
+
+    this.syncAsteroid(world);
 
     const ship = world.ship;
     const screenPos = world.camera.worldToScreen(ship.position);
@@ -93,10 +117,130 @@ export class RenderSystem {
       this.starfieldTexture = null;
     }
 
+    if (this.asteroidBuffer) {
+      this.asteroidBuffer.texture.destroy(true);
+      this.asteroidBuffer = null;
+    }
+
     this.assets.shipTexture.destroy(true);
     this.assets.thrusterFrames[0].destroy(true);
     this.assets.thrusterFrames[1].destroy(true);
     this.assets.reticleTexture.destroy(true);
+    this.assets.unitPixelTexture.destroy(true);
+  }
+
+  /**
+   * Incrementally synchronizes settled permanent pixels into a single nearest-neighbor
+   * GPU buffer texture, and renders simultaneously moving pixels via a reusable sprite pool.
+   */
+  private syncAsteroid(world: World): void {
+    const asteroid = world.asteroid;
+    if (!asteroid) {
+      this.asteroidContainer.visible = false;
+      return;
+    }
+
+    this.asteroidContainer.visible = true;
+    const asteroidScreenPos = world.camera.worldToScreen(asteroid.position);
+    this.asteroidContainer.position.set(
+      asteroidScreenPos.x,
+      asteroidScreenPos.y,
+    );
+    this.asteroidContainer.scale.set(world.camera.zoom);
+
+    let bufferNeedsUpload = false;
+
+    if (this.renderedGenerationId !== asteroid.generationId) {
+      this.prepareAsteroidBuffer(asteroid);
+      this.renderedGenerationId = asteroid.generationId;
+      this.syncedSettledCount = 0;
+      bufferNeedsUpload = true;
+    }
+
+    const buffer = this.asteroidBuffer;
+    if (buffer && this.syncedSettledCount < asteroid.settledPixels.length) {
+      const { rgba, width } = buffer;
+      const half = asteroid.gridHalfExtent;
+      const settled = asteroid.settledPixels;
+
+      for (let i = this.syncedSettledCount; i < settled.length; i++) {
+        const px = settled[i]!;
+        const tx = px.x + half;
+        const ty = px.y + half;
+        if (tx < 0 || tx >= width || ty < 0 || ty >= buffer.height) {
+          continue;
+        }
+        const offset = (ty * width + tx) * 4;
+        rgba[offset] = (px.color >> 16) & 0xff;
+        rgba[offset + 1] = (px.color >> 8) & 0xff;
+        rgba[offset + 2] = px.color & 0xff;
+        rgba[offset + 3] = 255;
+      }
+
+      this.syncedSettledCount = settled.length;
+      bufferNeedsUpload = true;
+    }
+
+    if (buffer && bufferNeedsUpload) {
+      buffer.source.update();
+    }
+
+    // Sync pooled sprites for all simultaneously moving pixels.
+    const moving = asteroid.movingPixels;
+    const neededCount = moving.length;
+
+    while (this.movingPixelSprites.length < neededCount) {
+      const sprite = new Sprite(this.assets.unitPixelTexture);
+      sprite.anchor.set(0.5, 0.5);
+      this.movingPixelsContainer.addChild(sprite);
+      this.movingPixelSprites.push(sprite);
+    }
+
+    for (let i = 0; i < neededCount; i++) {
+      const pixel = moving[i]!;
+      const sprite = this.movingPixelSprites[i]!;
+      sprite.visible = true;
+      sprite.tint = pixel.color;
+      sprite.position.set(pixel.x, pixel.y);
+    }
+
+    for (let i = neededCount; i < this.activeMovingSpriteCount; i++) {
+      const sprite = this.movingPixelSprites[i];
+      if (sprite) {
+        sprite.visible = false;
+      }
+    }
+
+    this.activeMovingSpriteCount = neededCount;
+  }
+
+  private prepareAsteroidBuffer(asteroid: Asteroid): void {
+    const side = asteroid.gridSide;
+
+    if (
+      this.asteroidBuffer &&
+      this.asteroidBuffer.width === side &&
+      this.asteroidBuffer.height === side
+    ) {
+      this.asteroidBuffer.rgba.fill(0);
+      return;
+    }
+
+    if (this.asteroidBuffer) {
+      this.asteroidBuffer.texture.destroy(true);
+      this.asteroidBuffer = null;
+    }
+
+    this.asteroidBuffer = PixelArt.createDynamicBuffer(side, side);
+
+    if (!this.asteroidSettledSprite) {
+      this.asteroidSettledSprite = new Sprite(this.asteroidBuffer.texture);
+      this.asteroidSettledSprite.anchor.set(0.5, 0.5);
+      // Place settled texture beneath moving incoming pixels inside asteroidContainer.
+      this.asteroidContainer.addChildAt(this.asteroidSettledSprite, 0);
+    } else {
+      this.asteroidSettledSprite.texture = this.asteroidBuffer.texture;
+    }
   }
 
   /**

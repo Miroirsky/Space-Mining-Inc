@@ -1,4 +1,4 @@
-import { GameConfig, type ShipConfig } from '../core/GameConfig';
+import { ShipValues, type ShipConfig } from '../Value/Ship';
 import { Vector2 } from '../utils/Vector2';
 import { Entity } from './Entity';
 
@@ -23,7 +23,7 @@ export class Ship extends Entity {
 
   constructor(
     position: Vector2 = Vector2.zero(),
-    config: ShipConfig = GameConfig.ship,
+    config: ShipConfig = ShipValues,
   ) {
     super({
       id: 'player-ship',
