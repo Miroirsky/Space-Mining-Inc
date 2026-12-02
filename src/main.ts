@@ -11,6 +11,8 @@ const game = new Game(mountElement);
 const generateButton = document.querySelector<HTMLButtonElement>(
   '#generate-asteroid-btn',
 );
+const stoneCountElement =
+  document.querySelector<HTMLElement>('#stone-count');
 
 const stopButtonPointerPropagation = (event: PointerEvent): void => {
   event.stopPropagation();
@@ -21,6 +23,16 @@ const handleGenerateClick = (): void => {
   generateButton?.blur();
 };
 
+const unsubscribeResources = game.resources.onChange((snapshot) => {
+  if (stoneCountElement) {
+    stoneCountElement.textContent = String(snapshot.stone);
+  }
+});
+
+if (stoneCountElement) {
+  stoneCountElement.textContent = String(game.resources.getStone());
+}
+
 generateButton?.addEventListener('pointerdown', stopButtonPointerPropagation);
 generateButton?.addEventListener('click', handleGenerateClick);
 
@@ -30,6 +42,7 @@ void game.start().catch((error: unknown) => {
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
+    unsubscribeResources();
     generateButton?.removeEventListener(
       'pointerdown',
       stopButtonPointerPropagation,

@@ -1,9 +1,9 @@
 /**
- * Centralized physical and steering parameters for the player ship.
- * Modify these values to tune spacecraft feel without altering system code.
+ * Centralized physical, steering, and ramming parameters for the player ship.
+ * Modify these values to tune spacecraft feel and impact destruction power without altering system code.
  */
 export interface ShipConfig {
-  /** Mass of the ship (used when applying forces and future gravity). */
+  /** Mass of the ship (used when applying forces, collisions, and future gravity). */
   readonly mass: number;
   /** Bounding collision radius in internal world pixels. */
   readonly radius: number;
@@ -25,6 +25,12 @@ export interface ShipConfig {
   readonly arrivalSlowingRadius: number;
   /** Deadzone distance (px) around the cursor where thrust stops cleanly. */
   readonly arrivalStopRadius: number;
+  /** Tangential contact friction [0, 1] applied to glancing impacts against asteroids. */
+  readonly collisionSurfaceFriction: number;
+  /** Maximum impulse magnitude per collision step to prevent excessive velocity spikes. */
+  readonly maxCollisionImpulse: number;
+  /** Multiplier scaling the ship's impact destruction radius when ramming asteroids. */
+  readonly destructionPower: number;
 }
 
 export const ShipValues: ShipConfig = {
@@ -39,4 +45,7 @@ export const ShipValues: ShipConfig = {
   rotationResponsiveness: 14,
   arrivalSlowingRadius: 42,
   arrivalStopRadius: 4,
+  collisionSurfaceFriction: 0.12,
+  maxCollisionImpulse: 2200,
+  destructionPower: 1.0,
 };

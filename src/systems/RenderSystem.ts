@@ -26,6 +26,7 @@ export class RenderSystem {
   private activeMovingSpriteCount = 0;
   private renderedGenerationId: number | null = null;
   private syncedSettledCount = 0;
+  private syncedLayoutRevision = -1;
 
   private readonly shipContainer = new Container();
   private readonly shipSprite: Sprite;
@@ -150,39 +151,37 @@ export class RenderSystem {
 
     let bufferNeedsUpload = false;
 
-    if (this.renderedGenerationId !== asteroid.generationId) {
+    if (
+      this.renderedGenerationId !== asteroid.generationId ||
+      !this.asteroidBuffer ||
+      this.asteroidBuffer.width !== asteroid.gridSide
+    ) {
       this.prepareAsteroidBuffer(asteroid);
       this.renderedGenerationId = asteroid.generationId;
       this.syncedSettledCount = 0;
+      this.syncedLayoutRevision = asteroid.pixelLayoutRevision;
       bufferNeedsUpload = true;
     }
 
     const buffer = this.asteroidBuffer;
-    if (buffer && this.syncedSettledCount < asteroid.settledPixels.length) {
-      const { rgba, width } = buffer;
-      const half = asteroid.gridHalfExtent;
-      const settled = asteroid.settledPixels;
-
-      for (let i = this.syncedSettledCount; i < settled.length; i++) {
-        const px = settled[i]!;
-        const tx = px.x + half;
-        const ty = px.y + half;
-        if (tx < 0 || tx >= width || ty < 0 || ty >= buffer.height) {
-          continue;
-        }
-        const offset = (ty * width + tx) * 4;
-        rgba[offset] = (px.color >> 16) & 0xff;
-        rgba[offset + 1] = (px.color >> 8) & 0xff;
-        rgba[offset + 2] = px.color & 0xff;
-        rgba[offset + 3] = 255;
+    if (buffer) {
+      if (this.syncedLayoutRevision !== asteroid.pixelLayoutRevision) {
+        // Pixels relocated (compression) or were removed (impact destruction): redraw remaining pixels.
+        buffer.rgba.fill(0);
+        this.writeSettledSlice(buffer, asteroid, 0);
+        this.syncedSettledCount = asteroid.settledPixels.length;
+        this.syncedLayoutRevision = asteroid.pixelLayoutRevision;
+        bufferNeedsUpload = true;
+      } else if (this.syncedSettledCount < asteroid.settledPixels.length) {
+        // Incremental append during procedural generation.
+        this.writeSettledSlice(buffer, asteroid, this.syncedSettledCount);
+        this.syncedSettledCount = asteroid.settledPixels.length;
+        bufferNeedsUpload = true;
       }
 
-      this.syncedSettledCount = settled.length;
-      bufferNeedsUpload = true;
-    }
-
-    if (buffer && bufferNeedsUpload) {
-      buffer.source.update();
+      if (bufferNeedsUpload) {
+        buffer.source.update();
+      }
     }
 
     // Sync pooled sprites for all simultaneously moving pixels.
@@ -212,6 +211,30 @@ export class RenderSystem {
     }
 
     this.activeMovingSpriteCount = neededCount;
+  }
+
+  private writeSettledSlice(
+    buffer: DynamicPixelBuffer,
+    asteroid: Asteroid,
+    startIndex: number,
+  ): void {
+    const { rgba, width, height } = buffer;
+    const half = asteroid.gridHalfExtent;
+    const settled = asteroid.settledPixels;
+
+    for (let i = startIndex; i < settled.length; i++) {
+      const px = settled[i]!;
+      const tx = px.x + half;
+      const ty = px.y + half;
+      if (tx < 0 || tx >= width || ty < 0 || ty >= height) {
+        continue;
+      }
+      const offset = (ty * width + tx) * 4;
+      rgba[offset] = (px.color >> 16) & 0xff;
+      rgba[offset + 1] = (px.color >> 8) & 0xff;
+      rgba[offset + 2] = px.color & 0xff;
+      rgba[offset + 3] = 255;
+    }
   }
 
   private prepareAsteroidBuffer(asteroid: Asteroid): void {

@@ -1,23 +1,32 @@
 import { Ship } from '../entities/Ship';
 import { Renderer } from '../rendering/Renderer';
+import { AsteroidCompressionSystem } from '../systems/AsteroidCompressionSystem';
+import { AsteroidDestructionSystem } from '../systems/AsteroidDestructionSystem';
 import { AsteroidGenerationSystem } from '../systems/AsteroidGenerationSystem';
+import { CollisionSystem } from '../systems/CollisionSystem';
 import { InputSystem } from '../systems/InputSystem';
 import { MovementSystem } from '../systems/MovementSystem';
 import { PhysicsSystem } from '../systems/PhysicsSystem';
 import { RenderSystem } from '../systems/RenderSystem';
+import { ResourceSystem } from '../systems/ResourceSystem';
 import { Vector2 } from '../utils/Vector2';
 import { Camera } from '../world/Camera';
 import { World } from '../world/World';
 import { GameLoop } from './GameLoop';
 
 /**
- * Top-level game coordinator wiring systems, world state, renderer, and main loop.
+ * Top-level game coordinator wiring systems, world state, resources, renderer, and main loop.
  */
 export class Game {
+  public readonly resources: ResourceSystem;
+
   private readonly renderer: Renderer;
   private readonly movementSystem: MovementSystem;
-  private readonly physicsSystem: PhysicsSystem;
   private readonly asteroidGenerationSystem: AsteroidGenerationSystem;
+  private readonly asteroidCompressionSystem: AsteroidCompressionSystem;
+  private readonly physicsSystem: PhysicsSystem;
+  private readonly collisionSystem: CollisionSystem;
+  private readonly asteroidDestructionSystem: AsteroidDestructionSystem;
   private readonly loop: GameLoop;
 
   private world: World | null = null;
@@ -27,9 +36,13 @@ export class Game {
 
   constructor(containerElement: HTMLElement) {
     this.renderer = new Renderer(containerElement);
+    this.resources = new ResourceSystem();
     this.movementSystem = new MovementSystem();
-    this.physicsSystem = new PhysicsSystem();
     this.asteroidGenerationSystem = new AsteroidGenerationSystem();
+    this.asteroidCompressionSystem = new AsteroidCompressionSystem();
+    this.physicsSystem = new PhysicsSystem();
+    this.collisionSystem = new CollisionSystem();
+    this.asteroidDestructionSystem = new AsteroidDestructionSystem();
     this.loop = new GameLoop(this.tick);
   }
 
@@ -98,6 +111,8 @@ export class Game {
       this.unsubscribeResize = null;
     }
 
+    this.resources.clearListeners();
+
     this.inputSystem?.destroy();
     this.inputSystem = null;
 
@@ -116,8 +131,21 @@ export class Game {
     const inputState = this.inputSystem.getState();
 
     this.movementSystem.update(this.world, inputState, dt);
-    this.physicsSystem.update(this.world, dt);
     this.asteroidGenerationSystem.update(this.world, dt);
+    this.asteroidCompressionSystem.update(this.world);
+    this.physicsSystem.update(this.world, dt);
+
+    const impact = this.collisionSystem.update(this.world);
+    if (impact) {
+      const destruction = this.asteroidDestructionSystem.applyImpact(
+        this.world,
+        impact,
+      );
+      if (destruction.destroyedPixels > 0) {
+        this.resources.rewardDestroyedPixels(destruction.destroyedPixels);
+      }
+    }
+
     this.renderSystem.update(this.world, inputState, dt);
   };
 }

@@ -1,5 +1,9 @@
 import { AsteroidValues, type AsteroidConfig } from '../Value/Asteroids';
-import { Asteroid, type MovingPixel } from '../entities/Asteroid';
+import {
+  Asteroid,
+  AsteroidState,
+  type MovingPixel,
+} from '../entities/Asteroid';
 import { Vector2 } from '../utils/Vector2';
 import { World } from '../world/World';
 
@@ -15,15 +19,11 @@ const PIXEL_CONTACT_DISTANCE_SQ = 1.05 * 1.05;
 const RAY_STEP_SIZE = 0.45;
 
 /**
- * Procedural pixel-by-pixel asteroid growth system.
+ * Procedural pixel-by-pixel asteroid growth system (Phase 1: `GENERATING`).
  *
- * Implements the 4-stage accretion algorithm completely decoupled from PixiJS:
- * 1. Places a central seed pixel at (0, 0).
- * 2. Spawns pixels at random angles on a circle of radius `2 * maxRadius`.
- * 3. Moves each pixel linearly toward (0, 0) in exact `pixelTravelTime` seconds,
- *    stopping and locking permanently upon touching any existing settled pixel.
- * 4. Emits `pxPerSecond` new pixels continuously using `deltaTime` until interrupted
- *    or until the asteroid reaches its configured reference `size`.
+ * Asteroid size is determined directly by the number of pixels generated (`pixelCount`),
+ * with 1 pixel = 1 unit of size. Once the target pixel count has been emitted and all
+ * in-flight pixels settle, automatically transitions into `AsteroidState.COMPRESSING`.
  */
 export class AsteroidGenerationSystem {
   private readonly config: AsteroidConfig;
@@ -32,6 +32,7 @@ export class AsteroidGenerationSystem {
   private generationCounter = 0;
   private nextPixelId = 1;
   private spawnAccumulator = 0;
+  private totalGeneratedPixels = 0;
 
   constructor(
     config: AsteroidConfig = AsteroidValues,
@@ -52,19 +53,21 @@ export class AsteroidGenerationSystem {
     this.generationCounter += 1;
     this.nextPixelId = 1;
     this.spawnAccumulator = 0;
+    this.totalGeneratedPixels = 0;
 
     const asteroid = new Asteroid(
       this.generationCounter,
-      this.config.size,
+      this.config.pixelCount,
       centerPosition,
+      this.config,
     );
 
     // Stage 1 — Place initial seed pixel at the exact center (0, 0).
     asteroid.addSettledPixel(0, 0, this.pickColor());
+    this.totalGeneratedPixels = 1;
 
-    if (asteroid.maxPixelDistance >= asteroid.targetRadius) {
-      asteroid.isSpawning = false;
-      asteroid.isGenerating = false;
+    if (this.totalGeneratedPixels >= asteroid.targetPixelCount) {
+      asteroid.transitionToCompressing();
     }
 
     world.setAsteroid(asteroid);
@@ -72,21 +75,28 @@ export class AsteroidGenerationSystem {
   }
 
   /**
-   * Interrupts further pixel spawning while letting or clearing active generation cleanly.
+   * Interrupts further pixel spawning while letting any remaining in-flight pixels finish.
    */
   public stopGeneration(world: World): void {
     const asteroid = world.asteroid;
-    if (!asteroid) {
+    if (!asteroid || asteroid.state !== AsteroidState.GENERATING) {
       return;
     }
     asteroid.isSpawning = false;
     this.spawnAccumulator = 0;
     asteroid.isGenerating = asteroid.movingPixels.length > 0;
+    if (!asteroid.isGenerating) {
+      asteroid.transitionToCompressing();
+    }
   }
 
   public update(world: World, dt: number): void {
     const asteroid = world.asteroid;
-    if (!asteroid || !asteroid.isGenerating || dt <= 0) {
+    if (
+      !asteroid ||
+      asteroid.state !== AsteroidState.GENERATING ||
+      dt <= 0
+    ) {
       return;
     }
 
@@ -103,26 +113,27 @@ export class AsteroidGenerationSystem {
     }
     moving.length = writeIndex;
 
-    // Check whether reference size limit has been reached.
-    if (asteroid.maxPixelDistance >= asteroid.targetRadius) {
+    // Check whether the configured pixel count has been emitted.
+    if (this.totalGeneratedPixels >= asteroid.targetPixelCount) {
       asteroid.isSpawning = false;
       this.spawnAccumulator = 0;
     }
 
-    // 2. Continuously spawn new pixels at `pxPerSecond` with sub-frame time accuracy.
+    // 2. Continuously spawn new pixels at `pxPerSecond` up to `targetPixelCount`.
     if (asteroid.isSpawning && this.config.pxPerSecond > 0) {
       this.spawnAccumulator += this.config.pxPerSecond * dt;
-      const spawnCount = Math.floor(this.spawnAccumulator + 1e-9);
-      this.spawnAccumulator = Math.max(0, this.spawnAccumulator - spawnCount);
+      const desiredSpawn = Math.floor(this.spawnAccumulator + 1e-9);
+      this.spawnAccumulator = Math.max(0, this.spawnAccumulator - desiredSpawn);
+
+      const remainingQuota = Math.max(
+        0,
+        asteroid.targetPixelCount - this.totalGeneratedPixels,
+      );
+      const spawnCount = Math.min(desiredSpawn, remainingQuota);
 
       for (let i = 0; i < spawnCount; i++) {
-        if (asteroid.maxPixelDistance >= asteroid.targetRadius) {
-          asteroid.isSpawning = false;
-          this.spawnAccumulator = 0;
-          break;
-        }
-
         const pixel = this.createMovingPixel(asteroid);
+        this.totalGeneratedPixels += 1;
 
         // Stagger sub-frame birth time so high spawn rates form a smooth stream.
         const birthTimeInFrame = Math.min(
@@ -144,10 +155,20 @@ export class AsteroidGenerationSystem {
           asteroid.movingPixels.push(pixel);
         }
       }
+
+      if (this.totalGeneratedPixels >= asteroid.targetPixelCount) {
+        asteroid.isSpawning = false;
+        this.spawnAccumulator = 0;
+      }
     }
 
     asteroid.isGenerating =
       asteroid.isSpawning || asteroid.movingPixels.length > 0;
+
+    // Automatically hand off to Falling Sand compression once all generated pixels have arrived.
+    if (!asteroid.isGenerating) {
+      asteroid.transitionToCompressing();
+    }
   }
 
   /**
@@ -177,8 +198,6 @@ export class AsteroidGenerationSystem {
   /**
    * Stage 3 — Advances a moving pixel along its radial trajectory toward (0, 0),
    * locking it permanently the instant it touches an existing pixel.
-   *
-   * @returns `true` if the pixel made contact and became permanent, `false` if still in flight.
    */
   private advanceMovingPixel(
     asteroid: Asteroid,
@@ -233,10 +252,6 @@ export class AsteroidGenerationSystem {
     return false;
   }
 
-  /**
-   * Commits a pixel permanently to `(gx, gy)`, or steps outward along its incoming ray
-   * if another simultaneous pixel claimed `(gx, gy)` in the same frame.
-   */
   private settleAtNearestFreeCell(
     asteroid: Asteroid,
     gx: number,
@@ -251,7 +266,7 @@ export class AsteroidGenerationSystem {
     const dirX = startLen > 1e-6 ? pixel.startX / startLen : 1;
     const dirY = startLen > 1e-6 ? pixel.startY / startLen : 0;
 
-    for (let step = 1; step <= asteroid.gridHalfExtent; step++) {
+    for (let step = 1; step <= asteroid.gridHalfExtent + 32; step++) {
       const candidateX = Math.round(gx + dirX * step);
       const candidateY = Math.round(gy + dirY * step);
       if (asteroid.addSettledPixel(candidateX, candidateY, pixel.color)) {

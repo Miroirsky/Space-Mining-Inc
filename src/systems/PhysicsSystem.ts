@@ -1,20 +1,29 @@
+import { AsteroidValues, type AsteroidConfig } from '../Value/Asteroids';
 import { GameConfig, type PhysicsConfig } from '../core/GameConfig';
+import { Asteroid, AsteroidState } from '../entities/Asteroid';
 import { Entity } from '../entities/Entity';
 import { Vector2 } from '../utils/Vector2';
+import { Camera } from '../world/Camera';
 import { World } from '../world/World';
 
 /**
- * Integrates forces, accelerations, damping, and velocities for all world entities.
+ * Integrates forces, accelerations, damping, and velocities for active world bodies.
  *
- * Uses midpoint (trapezoidal) position integration and exponential damping so
- * motion remains consistent regardless of monitor refresh rate.
- * Designed to accommodate mutual gravitational forces and collisions in later milestones.
+ * - Damped entities (like the player ship) experience configured exponential drag.
+ * - Solidified asteroids (`PHYSICS_ACTIVE`, `linearDamping === 0`) travel through
+ *   space with zero friction and zero artificial deceleration, only experiencing
+ *   external forces (ship collisions and progressive screen-boundary restoring force).
  */
 export class PhysicsSystem {
   private readonly config: PhysicsConfig;
+  private readonly asteroidConfig: AsteroidConfig;
 
-  constructor(config: PhysicsConfig = GameConfig.physics) {
+  constructor(
+    config: PhysicsConfig = GameConfig.physics,
+    asteroidConfig: AsteroidConfig = AsteroidValues,
+  ) {
     this.config = config;
+    this.asteroidConfig = asteroidConfig;
   }
 
   public update(world: World, dt: number): void {
@@ -22,14 +31,80 @@ export class PhysicsSystem {
       return;
     }
 
-    // Future hook: compute mutual gravitational forces F = G * (m1 * m2) / r^2 here
-    // before integrating entity velocities and positions.
-
     for (const entity of world.getEntities()) {
       if (!entity.active) {
         continue;
       }
       this.integrateEntity(entity, dt);
+    }
+
+    const asteroid = world.asteroid;
+    if (
+      asteroid &&
+      asteroid.active &&
+      asteroid.state === AsteroidState.PHYSICS_ACTIVE
+    ) {
+      this.applyScreenBoundaryForce(asteroid, world.camera);
+      this.integrateEntity(asteroid, dt);
+    }
+  }
+
+  /**
+   * Applies a smooth, progressive inward restoring force ONLY when the asteroid
+   * approaches the viewport boundaries, keeping interior space completely friction-free.
+   */
+  public applyScreenBoundaryForce(asteroid: Asteroid, camera: Camera): void {
+    const halfWidth = (camera.getViewportWidth() * 0.5) / camera.zoom;
+    const halfHeight = (camera.getViewportHeight() * 0.5) / camera.zoom;
+
+    const minX = camera.position.x - halfWidth;
+    const maxX = camera.position.x + halfWidth;
+    const minY = camera.position.y - halfHeight;
+    const maxY = camera.position.y + halfHeight;
+
+    const margin = Math.max(
+      4,
+      Math.min(
+        this.asteroidConfig.boundaryMargin,
+        halfWidth * 0.45,
+        halfHeight * 0.45,
+      ),
+    );
+    const stiffness = Math.max(0, this.asteroidConfig.boundaryStiffness);
+    if (stiffness <= 0) {
+      return;
+    }
+
+    let forceX = 0;
+    let forceY = 0;
+
+    const leftThreshold = minX + margin;
+    const rightThreshold = maxX - margin;
+    const topThreshold = minY + margin;
+    const bottomThreshold = maxY - margin;
+
+    if (asteroid.position.x < leftThreshold) {
+      const depth = leftThreshold - asteroid.position.x;
+      const ratio = depth / margin;
+      forceX = asteroid.mass * stiffness * depth * (1 + ratio);
+    } else if (asteroid.position.x > rightThreshold) {
+      const depth = asteroid.position.x - rightThreshold;
+      const ratio = depth / margin;
+      forceX = -asteroid.mass * stiffness * depth * (1 + ratio);
+    }
+
+    if (asteroid.position.y < topThreshold) {
+      const depth = topThreshold - asteroid.position.y;
+      const ratio = depth / margin;
+      forceY = asteroid.mass * stiffness * depth * (1 + ratio);
+    } else if (asteroid.position.y > bottomThreshold) {
+      const depth = asteroid.position.y - bottomThreshold;
+      const ratio = depth / margin;
+      forceY = -asteroid.mass * stiffness * depth * (1 + ratio);
+    }
+
+    if (forceX !== 0 || forceY !== 0) {
+      asteroid.applyForce(new Vector2(forceX, forceY));
     }
   }
 
@@ -43,7 +118,7 @@ export class PhysicsSystem {
     // 1. Integrate accumulated acceleration (F / m) into velocity.
     let nextVelocity = previousVelocity.add(entity.acceleration.scale(dt));
 
-    // 2. Apply framerate-independent exponential linear damping (light space inertia).
+    // 2. Apply framerate-independent exponential linear damping ONLY if configured (> 0).
     if (entity.linearDamping > 0) {
       const dampingFactor = Math.exp(-entity.linearDamping * dt);
       nextVelocity = nextVelocity.scale(dampingFactor);
@@ -54,8 +129,9 @@ export class PhysicsSystem {
       nextVelocity = nextVelocity.clampLength(entity.maxSpeed);
     }
 
-    // 4. Snap negligible residual drift to rest when no acceleration is acting.
+    // 4. Snap negligible residual drift ONLY on damped bodies (never on frictionless asteroids).
     if (
+      entity.linearDamping > 0 &&
       entity.acceleration.lengthSquared() <= 1e-6 &&
       nextVelocity.lengthSquared() <
         this.config.restVelocityThreshold * this.config.restVelocityThreshold
